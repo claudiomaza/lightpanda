@@ -185,6 +185,7 @@ pub const FetchOpts = struct {
     markdown_alternate: bool = false,
     writer: ?*std.Io.Writer = null,
     json: bool = false,
+    cancel_hook: ?Session.CancelHook = null,
 };
 
 fn navigateOpts(opts: FetchOpts) Frame.NavigateOpts {
@@ -249,6 +250,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
 
     // Stash scripts user want to inject.
     session.inject_scripts = opts.inject_script.items;
+    session.cancel_hook = opts.cancel_hook;
 
     // One page per url. `PageHandle.frame()` always re-resolves the live frame,
     // so the handles stay valid across navigate / wait. The Runner's wait paths
@@ -310,7 +312,10 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     const timer: std.Io.Timestamp = .now(io, .boot);
 
     if (resolveWaitUntil(opts)) |wu| {
-        try runner.waitForAll(opts.wait_ms, .{ .until = wu });
+        runner.waitForAll(opts.wait_ms, .{ .until = wu }) catch |err| switch (err) {
+            error.Cancelled => {},
+            else => return err,
+        };
     }
 
     // One slot per page; the first failure sticks.
@@ -379,7 +384,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     // After the errors above are recorded, so a failed page keeps them.
     const alternates = try session.arena.allocator().alloc(bool, pages.items.len);
     @memset(alternates, false);
-    if (opts.markdown_alternate) {
+    if (opts.markdown_alternate and !session.isCancelled()) {
         const remaining = remainingMs(timer, opts.wait_ms);
         try followMarkdownAlternates(session, pages.items, errors, remaining, alternates);
     }
@@ -429,7 +434,10 @@ fn followMarkdownAlternates(session: *Session, pages: []Session.PageHandle, erro
     if (conditions.items.len == 0) return;
 
     var runner = session.runner(.{});
-    const result = try runner.waitResult(timeout_ms, conditions.items);
+    const result = runner.waitResult(timeout_ms, conditions.items) catch |err| switch (err) {
+        error.Cancelled => .timeout,
+        else => return err,
+    };
 
     for (pages, alternates, followed) |*page, alternate, *was_followed| {
         const alt = alternate orelse continue;
