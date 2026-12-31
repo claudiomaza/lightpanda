@@ -1,0 +1,50 @@
+name: Build binary (Actions)
+# Lightpanda (Zig 0.17 + V8): usa la action install del propio repo y el
+# snapshot, igual que su release.yml upstream, pero publica el asset en
+# una release de build de este fork (sin S3).
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag sync-* (ej: sync-20261229-1.0.11) a compilar"
+        required: true
+        default: "main"
+  push:
+    tags: ["build-*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref_name }}
+          fetch-depth: 0
+      - uses: ./.github/actions/install
+        with:
+          arch: x86_64
+          os: linux
+          libc: glibc
+      - name: v8 snapshot
+        run: zig build -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast snapshot_creator -- src/snapshot.bin
+      - name: zig build
+        run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld -Dversion=${{ inputs.ref || github.ref_name }}
+      - name: Package asset
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          install -m 0755 zig-out/bin/lightpanda bin/lightpanda-linux-amd64
+          (cd bin && sha256sum lightpanda-linux-amd64 > lightpanda-linux-amd64.sha256)
+          ls -lh bin
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}-${{ github.sha }}
+          name: "build ${{ github.sha }}"
+          prerelease: true
+          files: bin/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lightpanda-linux-amd64
+          path: bin/*
